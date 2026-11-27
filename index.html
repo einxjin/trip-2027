@@ -992,6 +992,9 @@
   });
   var activeBtn = null;
   var spyLockUntil = 0;
+  var jumpTarget = null;      /* 진행 중인 날짜 이동: {btn, el, top, deadline} */
+  var jumpWatch = 0;          /* 도착 감시 requestAnimationFrame 핸들 */
+  var SPY_MARGIN = 16;        /* 기준선 여유: 클릭 이동 후 반올림·서브픽셀 오차가 있어도 그 날짜가 잡히게 */
 
   function stickyOffset() {
     return (tabsNav ? tabsNav.offsetHeight : 60) +
@@ -1027,7 +1030,7 @@
     if (!dayList.length) { return; }
     if (spyLockUntil && Date.now() < spyLockUntil) { return; }
     if (currentSection !== "panel-schedule") { return; }
-    var line = stickyOffset();
+    var line = stickyOffset() + SPY_MARGIN;
     var docEl = document.documentElement;
     var last = dayList.length - 1;
     var pick = dayList[0].btn;
@@ -1059,24 +1062,68 @@
   }
   window.addEventListener("scroll", onScrollSpy, { passive: true });
 
+  function endJump() {
+    if (jumpWatch) { window.cancelAnimationFrame(jumpWatch); jumpWatch = 0; }
+    jumpTarget = null;
+    spyLockUntil = 0;
+    syncStickyOffset();
+    spy();
+  }
+
+  /* 목표 위치에 닿거나(±4px) 최대 1200ms가 지나면 잠금을 푼다. */
+  function watchJump() {
+    jumpWatch = 0;
+    var t = jumpTarget;
+    if (!t) { return; }
+    if (Math.abs(window.pageYOffset - t.top) <= 4) {
+      syncStickyOffset();
+      /* 스티키 높이가 그사이 바뀌었으면(폰트 로딩 등) 목표 카드가 기준선에 오도록 한 번 맞춘다 */
+      var r = t.el.getBoundingClientRect();
+      var want = Math.max(0, r.top + window.pageYOffset - stickyOffset());
+      var diff = want - window.pageYOffset;
+      if (Math.abs(diff) > 1 && Math.abs(diff) <= 80) {
+        var de = document.documentElement;
+        var prev = de.style.scrollBehavior;
+        de.style.scrollBehavior = "auto";
+        window.scrollTo(0, want);
+        de.style.scrollBehavior = prev;
+      }
+      endJump();
+      return;
+    }
+    if (Date.now() >= t.deadline) { endJump(); return; }
+    jumpWatch = window.requestAnimationFrame(watchJump);
+  }
+
+  /* 사용자가 직접 스크롤하면(Wheel·손가락 접촉) 잠금을 바로 푼다. */
+  function cancelJump() {
+    if (!jumpTarget) { return; }
+    endJump();
+  }
+  ["wheel", "touchstart"].forEach(function (ev) {
+    window.addEventListener(ev, cancelJump, { passive: true });
+  });
+
   jumpBtns.forEach(function (b) {
     b.addEventListener("click", function (e) {
       var el = document.getElementById(b.getAttribute("data-target"));
       if (!el) { return; }
       e.preventDefault();
-      spyLockUntil = Date.now() + 650;   /* 이동 중 중간 날짜로 깜빡이지 않게 */
+      syncStickyOffset();                 /* 스크롤 목표를 잡기 전에 최신 스티키 높이 반영 */
+      var top = el.getBoundingClientRect().top + window.pageYOffset - stickyOffset();
+      if (top < 0) { top = 0; }
+      var maxTop = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      if (top > maxTop) { top = maxTop; }   /* 문서 끝을 넘는 목표는 끝 위치로 보정 */
+      spyLockUntil = Date.now() + 1200;     /* 이동 중 중간 날짜로 깜빡이지 않게 */
+      jumpTarget = { btn: b, el: el, top: top, deadline: Date.now() + 1200 };
       activate(b);
       if (activeBtn === b) { centerJump(b); }
-      var top = el.getBoundingClientRect().top + window.pageYOffset - stickyOffset();
-      window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      window.scrollTo({ top: top, behavior: "smooth" });
+      if (jumpWatch) { window.cancelAnimationFrame(jumpWatch); }
+      jumpWatch = window.requestAnimationFrame(watchJump);
       if (window.history && window.history.replaceState) {
         try { window.history.replaceState(null, "", "#" + b.getAttribute("data-target")); } catch (err) {}
       }
-      window.setTimeout(function () {
-        spyLockUntil = 0;
-        syncStickyOffset();
-        spy();
-      }, 700);
     });
   });
 
@@ -1117,6 +1164,8 @@
   }
 
   window.addEventListener("resize", function () {
+    if (jumpWatch) { window.cancelAnimationFrame(jumpWatch); jumpWatch = 0; }
+    jumpTarget = null;
     syncStickyOffset();
     tabLockUntil = 0;
     spyLockUntil = 0;
@@ -1127,7 +1176,7 @@
   window.addEventListener("load", initSpy);
   window.requestAnimationFrame(initSpy);
   if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
-    document.fonts.ready.then(function () { syncStickyOffset(); spyTabs(); alignHash(); });
+    document.fonts.ready.then(function () { syncStickyOffset(); spyTabs(); spy(); alignHash(); });
   }
 
   /* ---------- D-day ---------- */
